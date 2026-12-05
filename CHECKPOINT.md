@@ -65,3 +65,53 @@ checkpoint stage; final verification results are appended below.
   runs plus staged browser renders, not by a scripted browser
   click-through; the survey scene's gas giant has no rings for the
   default seed.
+
+## V2 round-1 rescue (Dec 5)
+
+v1 ranked 860 of 8,971 in blind round 1. V2 fixes exactly the
+visual defects the neighbours exposed; game numbers, galaxy
+generation and the core loop are unchanged.
+
+Fixes per shot:
+
+- Cover (`1-cover.jpg`): restaged on ringed gas giant Neszan I
+  (Lantern Reach) at 1.3x sector display scale — frame-filling
+  planet, ship large and fully clear of the disc with plume and
+  drift trail, scan caught at 78% (expanding ring, SCANNING pill,
+  planet chip: type, sites unexplored, resource index, hazard),
+  textured star (corona rays + granulation), belt rocks as shaded
+  polygons, labels on dark pills below the rings.
+- Survey (`2-survey.jpg`): Bribri IV with rings (gas giants always
+  render rings), clean banding + storm spot (white swirls removed),
+  moon parked clear of the rings, panel rebuilt so all 4 site rows
+  sit fully above LAND, per-site yield/hazard text from the seeded
+  outcome preview (drone-gated hazard), selected-site decision line.
+- Discovery (`4-discovery.jpg`): Vexun I upper-left, ship fully
+  visible below the card, no planet behind the log, artifact icon
+  cleaned (pedestal bar removed, progress dots added).
+- Starmap (`3-starmap.jpg`): kept; re-rendered, route line, fuel
+  costs and fuel-after-jump still read.
+- Support: sector planets draw at 1.3x display scale, ship at 1.7x,
+  labels draw after the scan pulse so no ring strikes through a
+  name, flight labels step aside while panels are open, staged
+  cameras no longer drift under the follow lerp.
+
+Verification (Dec 5):
+
+- `main.ts` twice into two dirs: byte-identical (diff clean);
+  dossier.json 915,649 bytes, sha256 e8e9566c….
+- Headless Chrome: all 4 ?shot= scenes render non-blank and
+  distinct, no page/console errors; scripted browser play-through
+  (Enter, thrust, starmap, scan, land, site choice) passed with no
+  errors; Node logic run confirmed thrust/scan/land/dock/jump and
+  that the survey yield preview matches the granted outcome.
+- Screenshots read back at full size: every fix-list item confirmed
+  visually. Caps: 4 JPEGs at 1280x800 — 151,531 / 136,719 /
+  141,006 / 151,707 bytes (each ≤ 256 KiB); game/ 16 files,
+  135,518 bytes; index.html 1,307 bytes; vendor/makefun-game.ts
+  byte-unchanged; no eval, Function or http(s) references in game/.
+- Known gaps, honestly: all four Bribri IV sites preview hazard
+  low for this seed (yields still differ, so the choice reads);
+  the discovery planet's ring tip passes behind the artifact card
+  (disc fully clear); the cover scan arc passes under the minimap
+  corner. None blocks a fix-list item.

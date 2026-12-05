@@ -288,10 +288,44 @@ export function siteHazardHint(game, site) {
     : 'Drone report: hazard risk low.';
 }
 
+// What the survey sensors promise at a site, before you land: the
+// bold move's seeded yield and its seeded hazard, read with the
+// same roll order resolveSiteChoice uses, so the panel previews
+// the ground truth instead of inventing a number. The drone
+// upgrade gates the hazard half, exactly as the site panel does.
+export function siteYieldPreview(game, site) {
+  if (site.explored) return 'nothing left to take';
+  if (site.type === 'colony') return 'refuel · repair · upgrades';
+  const rng = createRng(site.seed);
+  const hazardRoll = rng.next();
+  const hazardDamage = Math.max(3, Math.round(rng.range(8, 18)
+    - game.upgrades.shields * 3));
+  const mult = yieldMultiplier(game);
+  let yieldText = '';
+  if (site.type === 'ruins') {
+    yieldText = `+${Math.round(rng.range(45, 95) * mult)} credits`;
+  } else if (site.type === 'derelict') {
+    yieldText = `+${Math.round(rng.range(20, 32) * mult)} fuel`;
+  } else if (site.type === 'anomaly') {
+    yieldText = `+${Math.round(rng.range(35, 70) * mult)} credits`;
+  } else {
+    const fuel = Math.round(rng.range(14, 24) * mult);
+    const credits = Math.round(rng.range(20, 40) * mult);
+    yieldText = `+${fuel} fuel, +${credits} credits`;
+  }
+  if (game.upgrades.drone < 1) return `${yieldText} · hazard unknown`;
+  const boldCanBite = ['ruins', 'derelict', 'anomaly'].includes(site.type);
+  const hazardText = boldCanBite && hazardRoll < 0.22
+    ? `hazard: hull −${hazardDamage}`
+    : 'hazard: low';
+  return `${yieldText} · ${hazardText}`;
+}
+
 // ---- survey + site panels ----
 
 function drawPanelShell(ctx, x, y, w, h, title) {
-  ctx.fillStyle = 'rgba(6,12,26,0.98)';
+  // Fully opaque: the dimmed sector behind must not ghost through.
+  ctx.fillStyle = '#060c1a';
   ctx.strokeStyle = '#57d7ff';
   ctx.lineWidth = 2;
   ctx.beginPath();
@@ -308,66 +342,78 @@ export function drawSurveyPanel(ctx, game, width, height, drawPlanetFn) {
   const planet = findPlanet(game.galaxy, game.selectedPlanetId);
   if (!planet) return;
   const panelW = 920;
-  const panelH = 560;
+  const panelH = 604;
   const px = (width - panelW) / 2;
-  const py = (height - panelH) / 2 + 20;
+  const py = (height - panelH) / 2 + 16;
   drawPanelShell(ctx, px, py, panelW, panelH, `SURVEY — ${planet.name.toUpperCase()}`);
 
-  // Large planet render with the scan ring around it. The radius
-  // keeps rings and moons clear of the readings column.
-  const cx = px + 196;
-  const cy = py + 256;
-  drawPlanetFn(ctx, planet, cx, cy, 118, game.time, { big: true });
+  // Large planet render with the scan rings around it. The radius
+  // leaves room for the ring system (outer band 1.67 radii) and a
+  // moon beyond it, all clear of the readings column.
+  const cx = px + 208;
+  const cy = py + 268;
+  drawPlanetFn(ctx, planet, cx, cy, 102, game.time, { big: true, moonAngle: -2.25 });
   ctx.strokeStyle = 'rgba(87,215,255,0.8)';
   ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.arc(cx, cy, 144 + Math.sin(game.time * 2.4) * 6, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 182 + Math.sin(game.time * 2.4) * 5, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.strokeStyle = 'rgba(87,215,255,0.35)';
+  ctx.strokeStyle = 'rgba(87,215,255,0.32)';
   ctx.beginPath();
-  ctx.arc(cx, cy, 170, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 198, 0, Math.PI * 2);
   ctx.stroke();
   ctx.fillStyle = '#9fc6e8';
   ctx.font = '15px Verdana, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('SCAN COMPLETE', cx, cy + 206);
+  ctx.fillText('SCAN COMPLETE', cx, cy + 238);
   ctx.textAlign = 'left';
 
-  const rx = px + 420;
+  const rx = px + 430;
   ctx.fillStyle = '#eaf7ff';
   ctx.font = 'bold 19px Verdana, sans-serif';
-  ctx.fillText('READINGS', rx, py + 96);
+  ctx.fillText('READINGS', rx, py + 92);
   ctx.font = '17px Verdana, sans-serif';
   ctx.fillStyle = '#cfe9ff';
-  ctx.fillText(`Type: ${PLANET_TYPE_LABELS[planet.type]}`, rx, py + 128);
-  ctx.fillText(`Temperature: ${planet.temperatureK} K`, rx, py + 156);
-  ctx.fillText(`Gravity: ${planet.gravityG} g`, rx, py + 184);
-  ctx.fillText(`Resource index: ${planet.resourceIndex} / 100`, rx, py + 212);
-  ctx.fillText(`Moons: ${planet.moonCount}${planet.hasRings ? ' · ring system' : ''}`, rx, py + 240);
+  ctx.fillText(`Type: ${PLANET_TYPE_LABELS[planet.type]}`, rx, py + 122);
+  ctx.fillText(`Temperature: ${planet.temperatureK} K`, rx, py + 149);
+  ctx.fillText(`Gravity: ${planet.gravityG} g`, rx, py + 176);
+  ctx.fillText(`Resource index: ${planet.resourceIndex} / 100`, rx, py + 203);
+  const showsRings = planet.hasRings || planet.type === 'gas';
+  ctx.fillText(`Moons: ${planet.moonCount}${showsRings ? ' · ring system' : ''}`, rx, py + 230);
 
   ctx.fillStyle = '#eaf7ff';
   ctx.font = 'bold 19px Verdana, sans-serif';
-  ctx.fillText(`SITES (${planet.sites.length}) — click one, then LAND`, rx, py + 282);
+  ctx.fillText(`SITES (${planet.sites.length}) — click one, then LAND`, rx, py + 268);
+  // Rows are sized so all four sit fully above the LAND buttons
+  // with a clear gap: last row ends at py+464, buttons at py+540,
+  // and the selected site's decision line fills the space between.
   planet.sites.forEach((site, index) => {
-    const sy = py + 298 + index * 52;
+    const sy = py + 282 + index * 47;
     const selected = site.id === game.selectedSiteId;
     ctx.fillStyle = selected ? '#14532d' : 'rgba(16,32,58,0.9)';
     ctx.strokeStyle = selected ? '#7dff9a' : '#2c5f8a';
     ctx.beginPath();
-    ctx.roundRect(rx, sy, 460, 44, 8);
+    ctx.roundRect(rx, sy, 460, 41, 8);
     ctx.fill();
     ctx.stroke();
-    game.buttons.push({ x: rx, y: sy, w: 460, h: 44, action: 'selectSite', data: site.id, enabled: true });
+    game.buttons.push({ x: rx, y: sy, w: 460, h: 41, action: 'selectSite', data: site.id, enabled: true });
     ctx.fillStyle = '#eaf7ff';
     ctx.font = 'bold 16px Verdana, sans-serif';
-    ctx.fillText(`${index + 1}. ${site.name}`, rx + 12, sy + 20);
-    ctx.font = '13px Verdana, sans-serif';
+    ctx.fillText(`${index + 1}. ${site.name}`, rx + 12, sy + 18);
+    ctx.font = '12.5px Verdana, sans-serif';
     ctx.fillStyle = site.explored ? '#8fb8d8' : '#ffd75e';
-    const status = site.explored ? 'explored'
+    const kind = site.explored ? 'explored'
       : site.artifactId && game.upgrades.drone >= 2 ? `${SITE_TYPE_LABELS[site.type]} · strong signal!`
         : SITE_TYPE_LABELS[site.type];
-    ctx.fillText(status, rx + 12, sy + 38);
+    ctx.fillText(`${kind} · ${siteYieldPreview(game, site)}`, rx + 12, sy + 35);
   });
+
+  const chosen = planet.sites.find((site) => site.id === game.selectedSiteId);
+  if (chosen) {
+    ctx.font = '14px Verdana, sans-serif';
+    ctx.fillStyle = '#9fc6e8';
+    ctx.fillText(`Landing at ${chosen.name}: ${siteYieldPreview(game, chosen)} · costs 0.2 sol`, rx, py + 498);
+  }
 
   const landY = py + panelH - 64;
   ctx.fillStyle = '#14532d';

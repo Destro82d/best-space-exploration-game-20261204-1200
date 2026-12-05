@@ -22,28 +22,42 @@ function drawSurfaceFeatures(ctx, planet, x, y, radius, palette) {
   ctx.clip();
 
   if (planet.type === 'gas') {
-    // Horizontal bands with a storm oval.
+    // Clean horizontal bands: alternating light and base tones with
+    // a soft dark seam between them, then one storm oval with a
+    // pale rim. No stray swirl marks — the bands themselves carry
+    // the motion, so the giant reads at thumbnail size.
     for (let i = 0; i < 9; i++) {
       const bandY = y - radius + (i / 9) * radius * 2;
       ctx.fillStyle = i % 2 ? palette.light : palette.base;
-      ctx.globalAlpha = 0.55;
+      ctx.globalAlpha = 0.6;
       ctx.fillRect(x - radius, bandY, radius * 2, radius * 0.24);
+      ctx.fillStyle = palette.dark;
+      ctx.globalAlpha = 0.22;
+      ctx.fillRect(x - radius, bandY + radius * 0.2, radius * 2, radius * 0.045);
     }
-    ctx.globalAlpha = 0.9;
+    // Gentle wave along two band boundaries, drawn in the band's
+    // own tones so it shades rather than scribbles.
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = palette.dark;
+    ctx.lineWidth = Math.max(2, radius * 0.035);
+    [-0.32, 0.38].forEach((offset) => {
+      ctx.beginPath();
+      ctx.moveTo(x - radius, y + offset * radius);
+      ctx.bezierCurveTo(x - radius * 0.3, y + (offset - 0.07) * radius,
+        x + radius * 0.3, y + (offset + 0.07) * radius, x + radius, y + offset * radius);
+      ctx.stroke();
+    });
+    ctx.globalAlpha = 0.95;
     ctx.fillStyle = '#e88a5a';
     ctx.beginPath();
     ctx.ellipse(x + radius * 0.25, y + radius * 0.18, radius * 0.3, radius * 0.16, 0, 0, Math.PI * 2);
     ctx.fill();
-    // Turbulent swirls riding the band boundaries.
-    ctx.strokeStyle = palette.accent;
-    ctx.globalAlpha = 0.5;
-    ctx.lineWidth = Math.max(1.5, radius * 0.025);
-    for (let i = 0; i < 5; i++) {
-      ctx.beginPath();
-      ctx.arc(x + rng.range(-0.5, 0.5) * radius, y + rng.range(-0.6, 0.6) * radius,
-        rng.range(0.12, 0.26) * radius, rng.range(0, 2), rng.range(2.5, 5));
-      ctx.stroke();
-    }
+    ctx.strokeStyle = '#fff3d0';
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = Math.max(1.5, radius * 0.03);
+    ctx.beginPath();
+    ctx.ellipse(x + radius * 0.25, y + radius * 0.18, radius * 0.3, radius * 0.16, 0, 0, Math.PI * 2);
+    ctx.stroke();
     ctx.globalAlpha = 1;
   } else if (planet.type === 'verdant') {
     ctx.fillStyle = palette.light;
@@ -179,39 +193,58 @@ function drawSurfaceFeatures(ctx, planet, x, y, radius, palette) {
   ctx.restore();
 }
 
-function drawRings(ctx, x, y, radius, palette) {
+// Ring geometry shared by the back and front passes: three bands
+// tilted together, wide enough to read as a ring system at a
+// glance. The outer band reaches 1.67 radii from the centre.
+const RING_BANDS = [
+  { rx: 1.32, ry: 0.36, width: 0.1, alpha: 0.55 },
+  { rx: 1.5, ry: 0.42, width: 0.07, alpha: 0.8 },
+  { rx: 1.67, ry: 0.48, width: 0.045, alpha: 0.45 },
+];
+
+function drawRingBands(ctx, x, y, radius, palette, fromAngle, toAngle, alphaScale = 1) {
   ctx.save();
   ctx.strokeStyle = palette.accent;
-  ctx.globalAlpha = 0.75;
-  for (let i = 0; i < 3; i++) {
-    ctx.lineWidth = radius * (0.09 - i * 0.02);
+  RING_BANDS.forEach((band) => {
+    ctx.globalAlpha = Math.min(1, band.alpha * alphaScale);
+    ctx.lineWidth = radius * band.width;
     ctx.beginPath();
-    ctx.ellipse(x, y, radius * (1.35 + i * 0.16), radius * (0.38 + i * 0.05), -0.18, Math.PI, Math.PI * 2);
+    ctx.ellipse(x, y, radius * band.rx, radius * band.ry, -0.18, fromAngle, toAngle);
     ctx.stroke();
-  }
+  });
   ctx.restore();
+}
+
+function drawRings(ctx, x, y, radius, palette) {
+  drawRingBands(ctx, x, y, radius, palette, Math.PI, Math.PI * 2);
 }
 
 function drawRingsFront(ctx, x, y, radius, palette) {
-  ctx.save();
-  ctx.strokeStyle = palette.accent;
-  ctx.globalAlpha = 0.85;
-  for (let i = 0; i < 3; i++) {
-    ctx.lineWidth = radius * (0.09 - i * 0.02);
-    ctx.beginPath();
-    ctx.ellipse(x, y, radius * (1.35 + i * 0.16), radius * (0.38 + i * 0.05), -0.18, 0, Math.PI);
-    ctx.stroke();
-  }
-  ctx.restore();
+  // The front band crosses the night side, so it draws brighter
+  // to hold its edge against the terminator shadow.
+  drawRingBands(ctx, x, y, radius, palette, 0, Math.PI, 1.18);
 }
 
-function drawMoons(ctx, planet, x, y, radius, time) {
+// Gas giants always show their rings; other worlds show theirs
+// only when the galaxy gave them a ring system.
+export function planetShowsRings(planet) {
+  return planet.hasRings || planet.type === 'gas';
+}
+
+function drawMoons(ctx, planet, x, y, radius, time, moonAngle = null) {
   const rng = createRng(planet.seed + 77);
   for (let i = 0; i < planet.moonCount; i++) {
-    const orbit = radius * (1.7 + i * 0.5);
-    const angle = rng.range(0, Math.PI * 2) + time * (0.05 + i * 0.02);
+    // Orbit well outside the rings (outer band 1.67 radii) with a
+    // shallow squash, so a moon never crosses the disc or sits on
+    // the ring band: closest approach stays beyond 1.85 radii.
+    // A caller may pin the first moon's angle (the survey panel
+    // parks it upper-left, clear of rings, scan ring and text).
+    const orbit = radius * (2.35 + i * 0.55);
+    const angle = moonAngle !== null
+      ? moonAngle + i * 2.1
+      : rng.range(0, Math.PI * 2) + time * (0.05 + i * 0.02);
     const mx = x + Math.cos(angle) * orbit;
-    const my = y + Math.sin(angle) * orbit * 0.55;
+    const my = y + Math.sin(angle) * orbit * 0.8;
     const moonRadius = Math.max(5, radius * 0.14);
     const gradient = ctx.createRadialGradient(
       mx - moonRadius * 0.4, my - moonRadius * 0.4, moonRadius * 0.2,
@@ -222,6 +255,9 @@ function drawMoons(ctx, planet, x, y, radius, time) {
     ctx.beginPath();
     ctx.arc(mx, my, moonRadius, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = 'rgba(10,20,40,0.55)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
   }
 }
 
@@ -229,7 +265,7 @@ function drawMoons(ctx, planet, x, y, radius, time) {
 // survey panel and the starmap thumbnails alike.
 export function drawPlanet(ctx, planet, x, y, radius, time, options = {}) {
   const palette = TYPE_PALETTES[planet.type];
-  if (planet.hasRings) drawRings(ctx, x, y, radius, palette);
+  if (planetShowsRings(planet)) drawRings(ctx, x, y, radius, palette);
 
   const gradient = ctx.createRadialGradient(
     x - radius * 0.45, y - radius * 0.45, radius * 0.15, x, y, radius * 1.05);
@@ -272,8 +308,11 @@ export function drawPlanet(ctx, planet, x, y, radius, time, options = {}) {
   ctx.arc(x, y, radius, 0, Math.PI * 2);
   ctx.fill();
 
-  if (planet.hasRings) drawRingsFront(ctx, x, y, radius, palette);
-  if (options.moons !== false) drawMoons(ctx, planet, x, y, radius, time);
+  if (planetShowsRings(planet)) drawRingsFront(ctx, x, y, radius, palette);
+  if (options.moons !== false) {
+    drawMoons(ctx, planet, x, y, radius, time,
+      options.moonAngle !== undefined ? options.moonAngle : null);
+  }
 }
 
 export function planetPalette(type) {

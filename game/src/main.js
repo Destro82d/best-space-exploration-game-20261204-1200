@@ -33,14 +33,16 @@ const seed = params.get('seed') || 'lantern-7';
 let game = createGame(seed);
 const audio = createAudio();
 if (params.get('shot')) applyShot(game, params.get('shot'));
-updateCamera(game, VIEW_WIDTH, VIEW_HEIGHT);
+// A staged screenshot scene sets its own camera; the follow lerp
+// would drift the framing before the first frame is drawn.
+if (!game.frozen) updateCamera(game, VIEW_WIDTH, VIEW_HEIGHT);
 
 function restartRun() {
   const shot = params.get('shot');
   game = createGame(seed);
   if (shot) applyShot(game, shot);
   else game.view = 'sector';
-  updateCamera(game, VIEW_WIDTH, VIEW_HEIGHT);
+  if (!game.frozen) updateCamera(game, VIEW_WIDTH, VIEW_HEIGHT);
   showToast(game, 'NEW SURVEY BEGUN');
 }
 
@@ -252,7 +254,7 @@ function updateGame(dt) {
     updateScan(game, dt, audio);
   }
   if (game.view === 'survey') updateLanding(game, dt, audio);
-  updateCamera(game, VIEW_WIDTH, VIEW_HEIGHT);
+  if (!game.frozen) updateCamera(game, VIEW_WIDTH, VIEW_HEIGHT);
   checkWin(game);
 }
 

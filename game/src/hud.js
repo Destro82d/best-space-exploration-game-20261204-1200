@@ -203,41 +203,63 @@ export function drawArtifactCard(ctx, game, width, height) {
   ctx.stroke();
   ctx.shadowBlur = 0;
 
-  // A simple drawn relic: a glowing ringed orb on a pedestal.
+  // A simple drawn relic: a glowing ringed orb floating in its
+  // own light, with four sparkles at the ring's turning points.
   const cx = x + cardW / 2;
   const cy = y + 86;
-  const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 62);
+  const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 66);
   glow.addColorStop(0, 'rgba(255,238,176,0.95)');
+  glow.addColorStop(0.55, 'rgba(255,196,96,0.35)');
   glow.addColorStop(1, 'rgba(255,176,60,0)');
   ctx.fillStyle = glow;
   ctx.beginPath();
-  ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 66, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = '#ffd75e';
+  const orb = ctx.createRadialGradient(cx - 8, cy - 8, 3, cx, cy, 26);
+  orb.addColorStop(0, '#fff7dd');
+  orb.addColorStop(0.6, '#ffd75e');
+  orb.addColorStop(1, '#d99a2b');
+  ctx.fillStyle = orb;
   ctx.beginPath();
   ctx.arc(cx, cy, 24, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = '#fff3d0';
   ctx.lineWidth = 3;
   ctx.beginPath();
-  ctx.ellipse(cx, cy, 44, 13, -0.3, 0, Math.PI * 2);
+  ctx.ellipse(cx, cy, 46, 14, -0.3, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.fillStyle = '#8a6f3f';
-  ctx.fillRect(cx - 30, cy + 34, 60, 8);
+  ctx.strokeStyle = 'rgba(255,215,94,0.5)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, 54, 17, -0.3, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#fff3d0';
+  [[-52, -10], [52, 10], [-30, 22], [34, -24]].forEach(([dx, dy]) => {
+    ctx.beginPath();
+    ctx.arc(cx + dx, cy + dy, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+  });
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffd75e';
   ctx.font = 'bold 15px Verdana, sans-serif';
-  ctx.fillText(`ARTIFACT RECOVERED — ${game.artifactsFound.length} OF 8`, cx, y + 158);
+  ctx.fillText(`ARTIFACT RECOVERED — ${game.artifactsFound.length} OF 8`, cx, y + 156);
   ctx.fillStyle = '#fff7dd';
   ctx.font = 'bold 25px Verdana, sans-serif';
-  ctx.fillText(artifact.name, cx, y + 190);
+  ctx.fillText(artifact.name, cx, y + 188);
   ctx.font = 'italic 15px Verdana, sans-serif';
   ctx.fillStyle = '#e8d9a8';
-  ctx.fillText(artifact.lore, cx, y + 216);
+  ctx.fillText(artifact.lore, cx, y + 212);
+  // Eight progress dots: filled for each artifact already aboard.
+  for (let i = 0; i < 8; i++) {
+    ctx.fillStyle = i < game.artifactsFound.length ? '#ffd75e' : 'rgba(255,215,94,0.22)';
+    ctx.beginPath();
+    ctx.arc(cx - 63 + i * 18, y + 226, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.font = '13px Verdana, sans-serif';
   ctx.fillStyle = '#b8a86a';
-  ctx.fillText('Click or press Enter to continue', cx, y + 238);
+  ctx.fillText('Click or press Enter to continue', cx, y + 242);
   ctx.textAlign = 'left';
   game.buttons.push({ x, y, w: cardW, h: cardH, action: 'dismissArtifact', data: null, enabled: true });
 }
