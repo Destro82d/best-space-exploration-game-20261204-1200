@@ -1,6 +1,7 @@
 // input.js — keyboard and mouse for Starlane Survey. Held keys feed
-// the thrust physics; taps trigger scans, landings, the starmap and
-// pause; mouse clicks set courses and press the panels' buttons.
+// the thrust physics; taps trigger scans, landings, surface site
+// surveys, the starmap and pause; mouse clicks set courses and
+// press the panels' and the rover view's buttons.
 
 export function createInput(canvas, game, actions) {
   const held = { up: false, down: false, left: false, right: false };
@@ -67,13 +68,15 @@ export function buttonAt(game, x, y) {
   return null;
 }
 
-// Which planet (if any) sits under a sector-view click.
+// Which planet (if any) sits under a sector-view click. The
+// flight view draws planets larger than their world radius, so
+// the click target follows the drawn disc, rings included.
 export function planetAtPoint(game, x, y) {
   const worldX = x + game.camera.x;
   const worldY = y + game.camera.y;
   const system = game.galaxy.systems[game.systemId];
   for (const planet of system.planets) {
-    if (Math.hypot(planet.x - worldX, planet.y - worldY) <= planet.radius + 14) {
+    if (Math.hypot(planet.x - worldX, planet.y - worldY) <= planet.radius * 1.5 + 12) {
       return planet;
     }
   }

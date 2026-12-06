@@ -295,3 +295,83 @@ export function findPlanet(galaxy, planetId) {
 export function artifactById(artifactId) {
   return ARTIFACTS.find((a) => a.id === artifactId) || null;
 }
+
+// ---- route maths: what a chart actually saves ----
+
+// Every system one jump away from a system, lanes first, then
+// wormholes when they are allowed. Route planning and the chart
+// consequence lines all walk the map through this one door.
+export function jumpNeighbours(galaxy, systemId, useWormholes = true) {
+  const neighbours = [];
+  galaxy.edges.forEach(([a, b]) => {
+    if (a === systemId) neighbours.push(b);
+    if (b === systemId) neighbours.push(a);
+  });
+  if (useWormholes) {
+    galaxy.wormholes.forEach(([a, b]) => {
+      if (a === systemId) neighbours.push(b);
+      if (b === systemId) neighbours.push(a);
+    });
+  }
+  return neighbours;
+}
+
+// The cheapest multi-hop route between two systems, by Dijkstra
+// over the jump graph. The caller prices each hop (base costs by
+// default, the ship's Chart Drive prices when it passes its own
+// cost function), so a quoted saving is the saving this ship
+// would really bank. Returns { fuel, hops, path } or null.
+export function shortestRoute(galaxy, fromId, toId, options = {}) {
+  const useWormholes = options.wormholes !== false;
+  const blockedId = options.blockedId === undefined ? null : options.blockedId;
+  // A jump needs a charted target, so a route the ship could
+  // really fly today only steps on charted systems. Callers
+  // quoting a chart's consequence pass chartedOnly; callers
+  // pricing the whole map leave it off.
+  const chartedOnly = options.chartedOnly === true;
+  const costOf = options.costOf || ((a, b) => baseJumpCost(galaxy, a, b));
+  if (fromId === toId) return { fuel: 0, hops: 0, path: [fromId] };
+  const distance = new Map([[fromId, 0]]);
+  const cameFrom = new Map();
+  const open = new Set(galaxy.systems.map((system) => system.id));
+  while (open.size > 0) {
+    let current = null;
+    let best = Infinity;
+    open.forEach((id) => {
+      const d = distance.has(id) ? distance.get(id) : Infinity;
+      if (d < best) {
+        best = d;
+        current = id;
+      }
+    });
+    if (current === null || best === Infinity) break;
+    open.delete(current);
+    if (current === toId) break;
+    jumpNeighbours(galaxy, current, useWormholes).forEach((next) => {
+      if (next === blockedId || !open.has(next)) return;
+      if (chartedOnly && !galaxy.systems[next].charted) return;
+      const candidate = best + costOf(current, next);
+      if (candidate < (distance.has(next) ? distance.get(next) : Infinity)) {
+        distance.set(next, candidate);
+        cameFrom.set(next, current);
+      }
+    });
+  }
+  if (!distance.has(toId)) return null;
+  const path = [toId];
+  let cursor = toId;
+  while (cursor !== fromId) {
+    cursor = cameFrom.get(cursor);
+    path.unshift(cursor);
+  }
+  return { fuel: distance.get(toId), hops: path.length - 1, path };
+}
+
+// What the wormholes save on one route: the lane-only price
+// minus the wormhole price. Zero when no wormhole helps.
+export function wormholeSaving(galaxy, fromId, toId, options = {}) {
+  const lanes = shortestRoute(galaxy, fromId, toId, { ...options, wormholes: false });
+  const shortcut = shortestRoute(galaxy, fromId, toId, { ...options, wormholes: true });
+  if (!lanes || !shortcut) return 0;
+  return Math.max(0, lanes.fuel - shortcut.fuel);
+}

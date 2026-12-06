@@ -6,13 +6,21 @@
 import { SECTOR_WIDTH, SECTOR_HEIGHT, SITE_TYPE_LABELS, PLANET_TYPE_LABELS } from './galaxy.js';
 import { drawPlanet } from './render-planets.js';
 import { createRng, clampNumber } from './rng.js';
-import { scanRadius } from './state.js';
+import { scanRadius, nextJumpPlan, chartConsequence, chartedCount } from './state.js';
+import {
+  courseEstimate, formatDrift, shipSpeed,
+  hazardBannerText, hazardPlanet, isSheltered, SHELTER_CLEARANCE,
+} from './ship.js';
+import { planetHazardLevel } from './survey.js';
+import { contractLegLabel } from './contract.js';
 
 // Planets draw larger than their collision radius in the flight
 // view, so a world fills its share of the frame and its rings,
 // moons and labels have room to read. Gameplay distances still
-// use planet.radius; only the picture grows.
-const SECTOR_PLANET_SCALE = 1.3;
+// use planet.radius; only the picture grows. The scale sits a
+// touch closer than the first survey pass so ship, course and
+// worlds read at a glance.
+const SECTOR_PLANET_SCALE = 1.38;
 
 function displayRadius(planet) {
   return planet.radius * SECTOR_PLANET_SCALE;
@@ -149,7 +157,7 @@ function drawBelts(ctx, game, camX, camY) {
     // panel is covering the flight view.
     const beltScreenY = belt.y - camY;
     if (beltScreenY < -40 || beltScreenY > 840) return;
-    if (['survey', 'site', 'dock', 'starmap'].includes(game.view)) return;
+    if (['survey', 'site', 'dock', 'starmap', 'surface'].includes(game.view)) return;
     ctx.font = 'bold 13px Verdana, sans-serif';
     const beltLabelW = ctx.measureText('ASTEROID BELT').width + 20;
     const beltLabelY = Math.max(124, belt.y - belt.radiusY - 12 - camY);
@@ -202,7 +210,11 @@ function drawPlanetDiscs(ctx, game, camX, camY, viewWidth, viewHeight) {
     const y = planet.y - camY;
     if (x < -320 || y < -320 || x > viewWidth + 320 || y > viewHeight + 320) return;
     const shownRadius = displayRadius(planet);
-    drawPlanet(ctx, planet, x, y, shownRadius, game.time);
+    // The selected world's first moon parks upper-left of its
+    // disc, clear of rings, HUD and labels, instead of drifting
+    // under the resource bar mid-scan.
+    drawPlanet(ctx, planet, x, y, shownRadius, game.time,
+      planet.id === game.selectedPlanetId ? { moonAngle: -0.6 } : {});
     drawSiteMarkers(ctx, game, planet, x, y);
 
     if (game.courseTargetId === planet.id) {
@@ -243,7 +255,7 @@ function drawPlanetLabels(ctx, game, camX, camY, viewWidth, viewHeight) {
     const pillW = Math.max(labelWidth, subWidth) + 28;
     const pillH = 52;
     const pillX = Math.max(6, Math.min(viewWidth - pillW - 6, x - pillW / 2));
-    const pillY = Math.max(64, Math.min(y + shownRadius + 38, viewHeight - 92));
+    const pillY = Math.max(64, Math.min(y + shownRadius + 34, viewHeight - 92));
     ctx.fillStyle = 'rgba(5,10,24,0.86)';
     ctx.strokeStyle = 'rgba(87,215,255,0.35)';
     ctx.lineWidth = 1;
@@ -267,14 +279,55 @@ function drawCourseLine(ctx, game, camX, camY) {
   const system = game.galaxy.systems[game.systemId];
   const planet = system.planets.find((p) => p.id === game.courseTargetId);
   if (!planet) return;
-  ctx.strokeStyle = 'rgba(255,215,94,0.55)';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([10, 8]);
+  ctx.strokeStyle = 'rgba(255,215,94,0.75)';
+  ctx.lineWidth = 2.5;
+  ctx.setLineDash([11, 8]);
   ctx.beginPath();
   ctx.moveTo(game.ship.x - camX, game.ship.y - camY);
   ctx.lineTo(planet.x - camX, planet.y - camY);
   ctx.stroke();
   ctx.setLineDash([]);
+  // The target's dashed arrival ring is drawn with the discs;
+  // the line itself stops at the world it names.
+}
+
+// The price of the plotted course, riding its own line: fuel to
+// burn and sols to land, from the ship's real thrust numbers.
+// Drawn after the planet labels so nothing strikes through it.
+function drawCourseLabel(ctx, game, camX, camY, viewWidth, viewHeight) {
+  if (!game.courseTargetId) return;
+  const system = game.galaxy.systems[game.systemId];
+  const planet = system.planets.find((p) => p.id === game.courseTargetId);
+  if (!planet) return;
+  const estimate = courseEstimate(game, planet);
+  const hasColony = planet.sites.some((site) => site.type === 'colony');
+  const text = `${estimate.fuel} fuel · ${estimate.sols.toFixed(1)} sol to ${hasColony ? 'dock' : 'land'}`;
+  const shipX = game.ship.x - camX;
+  const shipY = game.ship.y - camY;
+  const planetX = planet.x - camX;
+  const planetY = planet.y - camY;
+  const dx = planetX - shipX;
+  const dy = planetY - shipY;
+  const length = Math.hypot(dx, dy) || 1;
+  // Step off the line toward the top of the frame, so the label
+  // names the line without sitting on it.
+  const midX = (shipX + planetX) / 2 + (dy / length) * 38;
+  const midY = (shipY + planetY) / 2 - (dx / length) * 38;
+  ctx.font = 'bold 14.5px Verdana, sans-serif';
+  const pillW = ctx.measureText(text).width + 26;
+  const pillX = Math.max(8, Math.min(viewWidth - pillW - 8, midX - pillW / 2));
+  const pillY = Math.max(66, Math.min(viewHeight - 120, midY - 15));
+  ctx.fillStyle = 'rgba(20,16,4,0.94)';
+  ctx.strokeStyle = '#ffd75e';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.roundRect(pillX, pillY, pillW, 30, 8);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#ffeeb0';
+  ctx.textAlign = 'center';
+  ctx.fillText(text, pillX + pillW / 2, pillY + 20);
+  ctx.textAlign = 'left';
 }
 
 export function drawShip(ctx, game, x, y, scale = 1) {
@@ -330,8 +383,8 @@ export function drawShip(ctx, game, x, y, scale = 1) {
 
 function drawShipAndTrail(ctx, game, camX, camY) {
   const ship = game.ship;
-  ctx.strokeStyle = 'rgba(87,215,255,0.5)';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(87,215,255,0.55)';
+  ctx.lineWidth = 4;
   ctx.beginPath();
   ship.trail.forEach((point, index) => {
     const x = point.x - camX;
@@ -341,36 +394,45 @@ function drawShipAndTrail(ctx, game, camX, camY) {
   });
   ctx.stroke();
 
-  drawShip(ctx, game, ship.x - camX, ship.y - camY, 1.7);
+  // The ship flies large in frame: silhouette, plume and trail
+  // must read before any label does.
+  drawShip(ctx, game, ship.x - camX, ship.y - camY, 2.2);
 
   ctx.font = 'bold 13px Verdana, sans-serif';
   const nameWidth = ctx.measureText('SV LANTERN').width;
-  ctx.fillStyle = 'rgba(5,10,24,0.75)';
+  ctx.fillStyle = 'rgba(5,10,24,0.78)';
   ctx.beginPath();
-  ctx.roundRect(ship.x - camX - nameWidth / 2 - 8, ship.y - camY - 58, nameWidth + 16, 22, 6);
+  ctx.roundRect(ship.x - camX - nameWidth / 2 - 8, ship.y - camY - 66, nameWidth + 16, 22, 6);
   ctx.fill();
   ctx.fillStyle = '#eaf7ff';
   ctx.textAlign = 'center';
-  ctx.fillText('SV LANTERN', ship.x - camX, ship.y - camY - 42);
+  ctx.fillText('SV LANTERN', ship.x - camX, ship.y - camY - 50);
   ctx.textAlign = 'left';
+
+  // Drift and heading under the hull, read off the live
+  // velocity: the feel of the ship, priced in numbers.
+  if (shipSpeed(ship) >= 10 && game.view === 'sector') {
+    const driftText = formatDrift(ship);
+    ctx.font = 'bold 13.5px Verdana, sans-serif';
+    const driftW = ctx.measureText(driftText).width + 22;
+    const driftX = Math.max(8, Math.min(1272 - driftW, ship.x - camX - driftW / 2));
+    const driftY = Math.min(736, ship.y - camY + 52);
+    ctx.fillStyle = 'rgba(6,14,30,0.92)';
+    ctx.strokeStyle = '#57d7ff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(driftX, driftY, driftW, 28, 7);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#bfefff';
+    ctx.textAlign = 'center';
+    ctx.fillText(driftText, driftX + driftW / 2, driftY + 19);
+    ctx.textAlign = 'left';
+  }
 }
 
-// Hazard read for the scan chip: how many of the planet's sites
-// carry a seeded hazard on their bold move. Same roll the site
-// resolution uses, so the chip never promises what the ground
-// will not do.
-function planetHazardLabel(planet) {
-  const riskyTypes = ['ruins', 'derelict', 'anomaly'];
-  let risky = 0;
-  planet.sites.forEach((site) => {
-    if (!riskyTypes.includes(site.type)) return;
-    const rng = createRng(site.seed);
-    if (rng.next() < 0.22) risky += 1;
-  });
-  if (risky === 0) return 'LOW';
-  if (risky === 1) return 'MODERATE';
-  return 'HIGH';
-}
+// The scan chip's hazard word comes from survey.js, where the
+// site rolls live, so chip, NEXT strip and ground all agree.
 
 // The planet chip beside a scan in progress: what the scan is
 // finding, in one glance — type, open sites, resource index and
@@ -407,7 +469,7 @@ function drawScanChip(ctx, game, planet, screenX, screenY, progress, viewWidth) 
   ctx.fillStyle = '#eaf7ff';
   ctx.fillText(`${PLANET_TYPE_LABELS[planet.type]} · ${unexplored} sites unexplored`, chipX + 16, chipY + 68);
   ctx.fillStyle = '#ffd75e';
-  ctx.fillText(`Resource index ${planet.resourceIndex}/100 · Hazard ${planetHazardLabel(planet)}`, chipX + 16, chipY + 89);
+  ctx.fillText(`Resource index ${planet.resourceIndex}/100 · Hazard ${planetHazardLevel(planet)}`, chipX + 16, chipY + 89);
 }
 
 function drawScanPulse(ctx, game, camX, camY, viewWidth, viewHeight) {
@@ -472,7 +534,8 @@ function drawParticles(ctx, game, camX, camY) {
 }
 
 function drawStormStreaks(ctx, game, viewWidth, viewHeight) {
-  if (!game.storm.active) return;
+  const hazardHit = game.hazard && game.hazard.phase === 'hit';
+  if (!game.storm.active && !hazardHit) return;
   ctx.strokeStyle = 'rgba(255,170,90,0.5)';
   ctx.lineWidth = 2;
   for (let i = 0; i < 26; i++) {
@@ -483,6 +546,131 @@ function drawStormStreaks(ctx, game, viewWidth, viewHeight) {
     ctx.lineTo(x + 42, y + 10);
     ctx.stroke();
   }
+}
+
+// The NEXT decision strip: the plotted course priced as a
+// decision — target, flight cost, hazard, and the jump that
+// follows it — so the cover shows the next move, not just the
+// current scan. Every number comes from the game state.
+function drawNextStrip(ctx, game, viewWidth, viewHeight) {
+  if (!game.courseTargetId) return;
+  const system = game.galaxy.systems[game.systemId];
+  const planet = system.planets.find((p) => p.id === game.courseTargetId);
+  if (!planet) return;
+  const estimate = courseEstimate(game, planet);
+  const hasColony = planet.sites.some((site) => site.type === 'colony');
+  const unexplored = planet.sites.filter((site) => !site.explored).length;
+  const plan = nextJumpPlan(game);
+  const x = 14;
+  const y = viewHeight - 100;
+  const w = 480;
+  const h = 58;
+  ctx.fillStyle = 'rgba(20,16,4,0.95)';
+  ctx.strokeStyle = '#ffd75e';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 10);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#ffeeb0';
+  ctx.font = 'bold 15.5px Verdana, sans-serif';
+  ctx.fillText(
+    `NEXT: ${planet.name} ${hasColony ? 'colony dock' : 'landing'} — ${estimate.fuel} fuel · ${estimate.sols.toFixed(1)} sol`,
+    x + 14, y + 24);
+  ctx.font = '13.5px Verdana, sans-serif';
+  ctx.fillStyle = '#eaf7ff';
+  const contractRef = contractLegLabel(game);
+  const onward = plan
+    ? `hazard ${planetHazardLevel(planet)} → ${plan.targetName} ${plan.fuel} fuel · ${contractRef}`
+    : `hazard ${planetHazardLevel(planet)} · ${unexplored} sites open · ${contractRef}`;
+  ctx.fillText(onward, x + 14, y + 47);
+}
+
+// The hazard warning: a countdown banner across the top of the
+// flight view and the shelter ring around the planet that
+// breaks the blow. Both read off the live event state, so the
+// seconds and the hull price move as the player does.
+function drawHazardBanner(ctx, game, camX, camY, viewWidth) {
+  if (!game.hazard || game.hazard.phase === 'idle') return;
+  const planet = hazardPlanet(game);
+  if (!planet) return;
+  const px = planet.x - camX;
+  const py = planet.y - camY;
+  const shelterRadius = planet.radius + SHELTER_CLEARANCE;
+  const sheltered = isSheltered(game);
+  ctx.strokeStyle = sheltered ? '#7dff9a' : '#ffb03c';
+  ctx.lineWidth = 3;
+  ctx.setLineDash([12, 8]);
+  ctx.beginPath();
+  ctx.arc(px, py, shelterRadius, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.font = 'bold 13px Verdana, sans-serif';
+  const ringLabel = sheltered ? 'SHELTERED' : `SHELTER — ${planet.name.toUpperCase()}`;
+  const ringW = ctx.measureText(ringLabel).width + 22;
+  // The label rides the ring's left point, clear of the scan
+  // chip above the disc and the planet's own label below it;
+  // near the frame edge it flips to the right point instead.
+  let ringX = px - shelterRadius - ringW - 10;
+  if (ringX < 8) ringX = Math.min(viewWidth - ringW - 8, px + shelterRadius + 10);
+  const ringY = Math.max(64, Math.min(736, py - 13));
+  ctx.fillStyle = 'rgba(20,12,4,0.94)';
+  ctx.strokeStyle = sheltered ? '#7dff9a' : '#ffb03c';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(ringX, ringY, ringW, 26, 7);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = sheltered ? '#a8e6b0' : '#ffe0b0';
+  ctx.textAlign = 'center';
+  ctx.fillText(ringLabel, ringX + ringW / 2, ringY + 18);
+
+  const text = game.hazard.phase === 'hit'
+    ? `${game.hazard.name} — ${sheltered ? 'SHELTERED, NO DAMAGE' : 'CAUGHT IN THE OPEN'}`
+    : hazardBannerText(game);
+  ctx.font = 'bold 15.5px Verdana, sans-serif';
+  const bannerW = ctx.measureText(text).width + 40;
+  const bannerX = Math.max(368, Math.min(viewWidth - bannerW - 260, (viewWidth - bannerW) / 2));
+  ctx.fillStyle = 'rgba(26,10,4,0.95)';
+  ctx.strokeStyle = '#ff9a3c';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(bannerX, 108, bannerW, 38, 9);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#ffd9b0';
+  ctx.fillText(text, bannerX + bannerW / 2, 133);
+  ctx.textAlign = 'left';
+}
+
+// The discovery-consequence banner: what the newest star chart
+// changed, in route numbers — the system it opened and the
+// fuel the new route saves. Shown while the chart is fresh.
+function drawChartBanner(ctx, game, viewWidth, viewHeight) {
+  if (!game.chartBanner) return;
+  const system = game.galaxy.systems[game.chartBanner.systemId];
+  if (!system) return;
+  const consequence = chartConsequence(game, system.id);
+  const x = 14;
+  const w = 512;
+  const h = 54;
+  const y = game.courseTargetId ? viewHeight - 162 : viewHeight - 100;
+  ctx.fillStyle = 'rgba(6,24,12,0.95)';
+  ctx.strokeStyle = '#7dff9a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 10);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#a8e6b0';
+  ctx.font = 'bold 15px Verdana, sans-serif';
+  ctx.fillText(
+    `CHART RECOVERED → ${system.name.toUpperCase()} CHARTED (${chartedCount(game)}/12)`,
+    x + 14, y + 23);
+  ctx.font = '13.5px Verdana, sans-serif';
+  ctx.fillStyle = '#eaf7ff';
+  const detail = consequence.detail.charAt(0).toUpperCase() + consequence.detail.slice(1);
+  ctx.fillText(detail, x + 14, y + 44);
 }
 
 export function drawSector(ctx, game, viewWidth, viewHeight) {
@@ -501,8 +689,9 @@ export function drawSector(ctx, game, viewWidth, viewHeight) {
   drawScanPulse(ctx, game, camX, camY, viewWidth, viewHeight);
   // While a panel is open the labels would only ghost around its
   // edges, so the flight labels step aside with the minimap.
-  if (!['survey', 'site', 'dock', 'starmap'].includes(game.view)) {
+  if (!['survey', 'site', 'dock', 'starmap', 'surface'].includes(game.view)) {
     drawPlanetLabels(ctx, game, camX, camY, viewWidth, viewHeight);
+    drawCourseLabel(ctx, game, camX, camY, viewWidth, viewHeight);
   }
   drawShipAndTrail(ctx, game, camX, camY);
   drawParticles(ctx, game, camX, camY);
@@ -520,6 +709,13 @@ export function drawSector(ctx, game, viewWidth, viewHeight) {
     ctx.fillStyle = '#ffb03c';
     ctx.font = 'bold 15px Verdana, sans-serif';
     ctx.fillText('IN ASTEROID BELT — HULL TAKING DAMAGE', 26, 124);
+  }
+  // The decision furniture only flies with the flight view; a
+  // panel over the sector owns the frame while it is open.
+  if (game.view === 'sector') {
+    drawHazardBanner(ctx, game, camX, camY, viewWidth);
+    drawChartBanner(ctx, game, viewWidth, viewHeight);
+    drawNextStrip(ctx, game, viewWidth, viewHeight);
   }
 }
 

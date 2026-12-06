@@ -15,12 +15,20 @@ $175 in USDC. New to make.fun? Join with referral code `zg3mv6w3`.
 
 - **Fly** with WASD or the arrow keys. Thrust burns fuel; when you let go,
   the ship keeps drifting — plan your braking.
-- **Click a planet** to set a course marker and a dashed route line.
+- **Click a planet** to plot a course: the dashed line carries its
+  fuel and sol price, the NEXT strip names the landing and the jump
+  that follows it, and the drift readout prices the velocity you
+  must brake against.
 - Press **E** near a planet to scan it. The scan pulse reveals its readings
   (temperature, gravity, resource index) and its sites.
-- Pick a site and press **F** to land. Each site offers 2–3 choices —
-  excavate, salvage, study, probe, dock — with different risks and rewards:
-  fuel cells, credits, star charts, artifacts, or a hazard that bites the hull.
+- Pick a site and press **F** to land. Touchdown puts the rover on the
+  surface: every site stands on the terrain with its yield and hazard
+  priced beside it, and the rover's scan ping sweeps the ground. Survey
+  the chosen site (**F**) and pick from its 2–3 choices — excavate,
+  salvage, study, probe, dock — with different risks and rewards: fuel
+  cells, credits, star charts, artifacts, or a hazard that bites the hull.
+  Every discovery lands in the log with what it changed: a chart names
+  the system it opened and the fuel the new route saves.
 - Press **M** for the starmap. Jump costs are printed on every route before
   you spend the fuel; two wormhole pairs are flat-fee shortcuts. Uncharted
   systems stay locked until you recover a star chart.

@@ -13,11 +13,15 @@ import { buyFuel, buyRepair, buyUpgrade, drawDockPanel } from './dock.js';
 import { drawSector, updateCamera, drawShip } from './render-sector.js';
 import { drawPlanet } from './render-planets.js';
 import { drawStarmap } from './render-starmap.js';
+import { drawSurfaceView } from './render-surface.js';
 import { drawHud, drawTitleScreen, drawEndScreen } from './hud.js';
 import { createInput, buttonAt, planetAtPoint } from './input.js';
 import { createAudio } from './audio.js';
 import { addLogEntry } from './log.js';
 import { applyShot } from './shots.js';
+import { shiftPower, POWER_KEYS, powerSummaryText } from './power.js';
+import { crewEvent, crewSolTick, updateCrew } from './crew.js';
+import { contractRouteText } from './contract.js';
 
 const VIEW_WIDTH = 1280;
 const VIEW_HEIGHT = 800;
@@ -75,6 +79,7 @@ function jumpToSystem(targetId) {
   game.courseTargetId = null;
   game.mapTargetId = null;
   game.view = 'sector';
+  crewEvent(game, 'jump');
   addLogEntry(game, 'jump', `Jumped ${fromName} → ${target.name} (${cost} fuel).`);
   showToast(game, `ARRIVED: ${target.name.toUpperCase()}`);
   audio.jumpWhoosh();
@@ -97,6 +102,14 @@ function handleButton(button) {
       break;
     case 'land':
       startLanding(game, audio);
+      break;
+    case 'surveySite':
+      // From the rover's ground view into the chosen site's
+      // choices: the surface priced it, now the player commits.
+      game.view = 'site';
+      break;
+    case 'backToSurvey':
+      game.view = 'survey';
       break;
     case 'backToSector':
       game.view = 'sector';
@@ -126,6 +139,11 @@ function handleButton(button) {
     case 'dismissArtifact':
       game.artifactCard = null;
       break;
+    case 'power':
+      if (shiftPower(game, button.data)) {
+        showToast(game, `POWER — ${powerSummaryText(game).toUpperCase()}`);
+      }
+      break;
     default:
       break;
   }
@@ -138,6 +156,7 @@ const actions = {
     if (game.view === 'title') { game.view = 'sector'; return; }
     if (game.view === 'end') { restartRun(); return; }
     if (game.view === 'sector') { startScan(game, audio); return; }
+    if (game.view === 'surface') { game.view = 'site'; return; }
     if (game.view === 'starmap' && game.mapTargetId !== null) {
       jumpToSystem(game.mapTargetId);
     }
@@ -149,6 +168,7 @@ const actions = {
   onLandOrDock() {
     if (game.paused) return;
     if (game.view === 'survey') startLanding(game, audio);
+    else if (game.view === 'surface') game.view = 'site';
     else if (game.view === 'site') game.view = 'sector';
     else if (game.view === 'dock') game.view = 'sector';
     else if (game.view === 'sector') {
@@ -162,7 +182,7 @@ const actions = {
     else if (game.view === 'starmap') game.view = 'sector';
   },
   onPause() {
-    if (game.view === 'sector' || game.view === 'survey') {
+    if (game.view === 'sector' || game.view === 'survey' || game.view === 'surface') {
       game.paused = !game.paused;
       showToast(game, game.paused ? 'PAUSED' : 'RESUMED');
     }
@@ -175,13 +195,26 @@ const actions = {
     showToast(game, muted ? 'SOUND OFF' : 'SOUND ON');
   },
   onEscape() {
-    if (game.view === 'starmap' || game.view === 'survey'
-      || game.view === 'site' || game.view === 'dock') {
+    // Escape walks back one step of the landing chain: site
+    // choices to the ground, the ground to the survey list.
+    if (game.view === 'site') game.view = 'surface';
+    else if (game.view === 'surface') game.view = 'survey';
+    else if (game.view === 'starmap' || game.view === 'survey'
+      || game.view === 'dock') {
       game.view = 'sector';
     }
   },
   onNumberKey(index) {
-    if (game.view === 'survey') {
+    // In flight and on the starmap, 1/2/3 move reactor pips;
+    // on the ground they keep picking sites and choices.
+    if ((game.view === 'sector' || game.view === 'starmap') && index < 3) {
+      if (shiftPower(game, POWER_KEYS[index])) {
+        showToast(game, `POWER — ${powerSummaryText(game).toUpperCase()}`);
+        audio.click();
+      }
+      return;
+    }
+    if (game.view === 'survey' || game.view === 'surface') {
       const planet = findPlanet(game.galaxy, game.selectedPlanetId);
       if (planet && planet.sites[index]) game.selectedSiteId = planet.sites[index].id;
     } else if (game.view === 'site') {
@@ -228,6 +261,10 @@ function updateGame(dt) {
     game.toast.t -= dt;
     if (game.toast.t <= 0) game.toast = null;
   }
+  if (game.chartBanner) {
+    game.chartBanner.t -= dt;
+    if (game.chartBanner.t <= 0) game.chartBanner = null;
+  }
   if (game.shake > 0) game.shake = Math.max(0, game.shake - dt * 14);
   game.particles = game.particles.filter((particle) => {
     particle.life -= dt;
@@ -239,7 +276,10 @@ function updateGame(dt) {
   });
   if (game.paused || game.view === 'title' || game.view === 'end') return;
 
+  const solBefore = Math.floor(game.sol);
   game.sol += dt / SOL_SECONDS;
+  if (Math.floor(game.sol) > solBefore) crewSolTick(game);
+  updateCrew(game, dt);
   if (game.sol >= SOL_LIMIT && !game.endState) {
     game.endState = {
       won: false,
@@ -258,8 +298,23 @@ function updateGame(dt) {
   checkWin(game);
 }
 
+function setStatusLine() {
+  if (!statusLine) return;
+  statusLine.textContent = `Sol ${game.sol.toFixed(1)} of ${SOL_LIMIT}. ` +
+    `Fuel ${Math.floor(game.fuel)}. Hull ${Math.floor(game.hull)}. ` +
+    `Artifacts ${game.artifactsFound.length} of 8. ${contractRouteText(game)}.`;
+}
+
 function drawGame() {
   game.buttons = [];
+  // The surface is a scene of its own, not a panel over flight:
+  // it replaces the sector whole while the rover is down.
+  if (game.view === 'surface') {
+    drawSurfaceView(ctx, game, VIEW_WIDTH, VIEW_HEIGHT);
+    drawHud(ctx, game, VIEW_WIDTH, VIEW_HEIGHT);
+    setStatusLine();
+    return;
+  }
   drawSector(ctx, game, VIEW_WIDTH, VIEW_HEIGHT);
   // Dim the sector behind any open panel so the panel reads first.
   if (['survey', 'site', 'dock', 'starmap'].includes(game.view)) {
@@ -273,11 +328,7 @@ function drawGame() {
   drawHud(ctx, game, VIEW_WIDTH, VIEW_HEIGHT);
   if (game.view === 'title') drawTitleScreen(ctx, game, VIEW_WIDTH, VIEW_HEIGHT, drawShip);
   if (game.view === 'end') drawEndScreen(ctx, game, VIEW_WIDTH, VIEW_HEIGHT);
-  if (statusLine) {
-    statusLine.textContent = `Sol ${game.sol.toFixed(1)} of ${SOL_LIMIT}. ` +
-      `Fuel ${Math.floor(game.fuel)}. Hull ${Math.floor(game.hull)}. ` +
-      `Artifacts ${game.artifactsFound.length} of 8.`;
-  }
+  setStatusLine();
 }
 
 let lastTimestamp = performance.now();

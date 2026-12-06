@@ -4,8 +4,14 @@
 // artifact discovery card, and the title and end screens.
 
 import { SECTOR_WIDTH, SECTOR_HEIGHT, artifactById } from './galaxy.js';
-import { maxFuel, maxHull, chartedCount, isPanelView, surveyProgress, SOL_LIMIT } from './state.js';
+import {
+  maxFuel, maxHull, chartedCount, isPanelView, surveyProgress, SOL_LIMIT,
+  artifactConsequence, surveyRank,
+} from './state.js';
 import { formatSol, latestLogEntries, surveySummaryLine } from './log.js';
+import { drawContractPanel } from './contract.js';
+import { drawPowerPanel } from './power.js';
+import { drawCrewPanel } from './crew.js';
 
 function drawResourceBar(ctx, x, y, w, label, value, max, color) {
   ctx.fillStyle = '#eaf7ff';
@@ -58,24 +64,44 @@ export function drawHud(ctx, game, width, height) {
   ctx.font = 'bold 15px Verdana, sans-serif';
   ctx.fillText(`CREDITS ${Math.floor(game.credits)}`, 576, 24);
   ctx.fillText(`ARTIFACTS ${progress.artifacts} / ${progress.artifactsTotal}`, 576, 46);
-  ctx.fillText(`SOL ${game.sol.toFixed(1)} / ${SOL_LIMIT}`, 762, 24);
-  ctx.fillText(`SYSTEMS CHARTED ${progress.charted} / ${progress.chartedTotal}`, 762, 46);
+  ctx.fillText(`SOL ${game.sol.toFixed(1)} / ${SOL_LIMIT}`, 740, 24);
+  ctx.fillText(`SYSTEMS CHARTED ${progress.charted} / ${progress.chartedTotal}`, 740, 46);
+  // The rank ladder rides the resource bar: where the survey
+  // stands and what the next rung costs, always in frame.
+  const rank = surveyRank(game);
+  ctx.fillStyle = '#ffd75e';
+  ctx.font = 'bold 17px Verdana, sans-serif';
+  ctx.fillText(`RANK ${rank.rank}`, 958, 24);
   ctx.fillStyle = '#8fb8d8';
+  ctx.font = '11px Verdana, sans-serif';
+  const rankNext = rank.next
+    .replace(' artifacts', ' art.').replace(' systems charted', ' sys.')
+    .replace('survey complete — top rank held', 'top rank held');
+  ctx.fillText(rankNext, 958, 44);
   ctx.font = '13px Verdana, sans-serif';
-  ctx.fillText(game.paused ? 'PAUSED — P to resume' : 'WASD thrust · E scan · F land · M map', 1040, 24);
-  ctx.fillText('P pause · R restart · N sound', 1040, 46);
+  ctx.fillText(game.paused ? 'PAUSED — P to resume' : 'WASD · E scan · F land · M map', 1062, 24);
+  ctx.fillText('1/2/3 power · P pause · R restart', 1062, 46);
 
   // While a big panel is open the minimap and log step aside, so
   // nothing fights the panel for the same corner of the screen.
   if (!isPanelView(game)) {
     drawMinimap(ctx, game, width);
     drawLogPanel(ctx, game, width, height);
+    // The systems furniture of the flight view: the tracked
+    // contract on the left, reactor and crew stacked under the
+    // sector map. The artifact card is modal, so they step
+    // aside while it holds the frame.
+    if (game.view === 'sector' && !game.artifactCard) {
+      drawContractPanel(ctx, game, 14, 112, 348);
+      drawPowerPanel(ctx, game, width - 246, 240, 232);
+      drawCrewPanel(ctx, game, width - 246, 386, 232);
+    }
   } else {
     ctx.fillStyle = 'rgba(6,12,26,0.85)';
     ctx.fillRect(0, height - 30, width, 30);
     ctx.fillStyle = '#9fc6e8';
     ctx.font = '13px Verdana, sans-serif';
-    ctx.fillText('Controls: WASD / arrows thrust · mouse click planet = course · E scan · F land / dock · M starmap · P pause · R restart · N sound on/off', 16, height - 10);
+    ctx.fillText('Controls: WASD / arrows thrust · click planet = course · E scan · F land / dock · M starmap · 1/2/3 reactor power · P pause · R restart · N sound', 16, height - 10);
   }
   drawToast(ctx, game, width);
   if (game.artifactCard) drawArtifactCard(ctx, game, width, height);
@@ -86,7 +112,7 @@ function drawMinimap(ctx, game, width) {
   const mapH = 162;
   const x = width - mapW - 14;
   const y = 70;
-  ctx.fillStyle = 'rgba(6,12,26,0.85)';
+  ctx.fillStyle = 'rgba(6,12,26,0.95)';
   ctx.strokeStyle = '#2c5f8a';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -112,6 +138,27 @@ function drawMinimap(ctx, game, width) {
   ctx.beginPath();
   ctx.arc(x + 10 + (SECTOR_WIDTH / 2) * scaleX, y + 26 + (SECTOR_HEIGHT / 2) * scaleY, 4, 0, Math.PI * 2);
   ctx.fill();
+  // The plotted course on the sector map too: ship to target,
+  // so the decision reads at every scale the game draws.
+  if (game.courseTargetId) {
+    const target = system.planets.find((planet) => planet.id === game.courseTargetId);
+    if (target) {
+      const targetX = x + 10 + target.x * scaleX;
+      const targetY = y + 26 + target.y * scaleY;
+      ctx.strokeStyle = 'rgba(255,215,94,0.85)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(x + 10 + game.ship.x * scaleX, y + 26 + game.ship.y * scaleY);
+      ctx.lineTo(targetX, targetY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = '#ffd75e';
+      ctx.beginPath();
+      ctx.arc(targetX, targetY, 8, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
   const shipX = x + 10 + game.ship.x * scaleX;
   const shipY = y + 26 + game.ship.y * scaleY;
   ctx.fillStyle = '#ffd75e';
@@ -127,6 +174,7 @@ function drawMinimap(ctx, game, width) {
 const LOG_KIND_COLORS = {
   info: '#9fc6e8', discovery: '#bfefff', artifact: '#ffd75e',
   chart: '#7dff9a', hazard: '#ff9a9a', dock: '#a8e6b0', jump: '#c9a8ff',
+  contract: '#ffeeb0',
 };
 
 function drawLogPanel(ctx, game, width, height) {
@@ -134,7 +182,7 @@ function drawLogPanel(ctx, game, width, height) {
   const panelH = 218;
   const x = width - panelW - 14;
   const y = height - panelH - 44;
-  ctx.fillStyle = 'rgba(6,12,26,0.87)';
+  ctx.fillStyle = 'rgba(6,12,26,0.95)';
   ctx.strokeStyle = '#2c5f8a';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
@@ -145,22 +193,44 @@ function drawLogPanel(ctx, game, width, height) {
   ctx.font = 'bold 15px Verdana, sans-serif';
   ctx.fillText('SURVEY LOG', x + 12, y + 22);
 
-  const entries = latestLogEntries(game, 6);
+  // Entries wrap to a second line instead of truncating: a
+  // discovery's consequence is the second half of its sentence,
+  // and the log exists to carry it.
+  const entries = latestLogEntries(game, 5);
   ctx.font = '12.5px Verdana, sans-serif';
   entries.forEach((entry, index) => {
-    const ey = y + 46 + index * 29;
+    const ey = y + 44 + index * 35;
     ctx.fillStyle = '#8fb8d8';
     ctx.fillText(formatSol(entry.sol), x + 12, ey);
     ctx.fillStyle = LOG_KIND_COLORS[entry.kind] || '#eaf7ff';
-    const text = entry.text.length > 52 ? `${entry.text.slice(0, 52)}…` : entry.text;
-    ctx.fillText(text, x + 78, ey);
+    wrapLogText(ctx, entry.text, x + 78, ey, panelW - 92, 15);
   });
 
   ctx.fillStyle = 'rgba(6,12,26,0.85)';
   ctx.fillRect(0, height - 30, width, 30);
   ctx.fillStyle = '#9fc6e8';
   ctx.font = '13px Verdana, sans-serif';
-  ctx.fillText('Controls: WASD / arrows thrust · mouse click planet = course · E scan · F land / dock · M starmap · P pause · R restart · N sound on/off', 16, height - 10);
+  ctx.fillText('Controls: WASD / arrows thrust · click planet = course · E scan · F land / dock · M starmap · 1/2/3 reactor power · P pause · R restart · N sound', 16, height - 10);
+}
+
+// Wrap one log entry onto at most two lines inside the panel.
+function wrapLogText(ctx, text, x, y, maxWidth, lineHeight) {
+  const words = text.split(' ');
+  let line = '';
+  let lineIndex = 0;
+  words.forEach((word) => {
+    const test = line ? `${line} ${word}` : word;
+    if (ctx.measureText(test).width > maxWidth && line && lineIndex === 0) {
+      ctx.fillText(line, x, y);
+      line = word;
+      lineIndex += 1;
+    } else if (lineIndex === 1 && ctx.measureText(test).width > maxWidth && line) {
+      line = `${line}…`;
+    } else if (!line.endsWith('…')) {
+      line = test;
+    }
+  });
+  if (line) ctx.fillText(line, x, y + lineIndex * lineHeight);
 }
 
 function drawToast(ctx, game, width) {
@@ -188,7 +258,7 @@ export function drawArtifactCard(ctx, game, width, height) {
   const artifact = artifactById(game.artifactCard.artifactId);
   if (!artifact) return;
   const cardW = 520;
-  const cardH = 250;
+  const cardH = 344;
   const x = (width - cardW) / 2;
   const y = height / 2 - cardH / 2 - 30;
   const pulse = 0.75 + 0.25 * Math.sin(game.time * 3);
@@ -206,7 +276,7 @@ export function drawArtifactCard(ctx, game, width, height) {
   // A simple drawn relic: a glowing ringed orb floating in its
   // own light, with four sparkles at the ring's turning points.
   const cx = x + cardW / 2;
-  const cy = y + 86;
+  const cy = y + 80;
   const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 66);
   glow.addColorStop(0, 'rgba(255,238,176,0.95)');
   glow.addColorStop(0.55, 'rgba(255,196,96,0.35)');
@@ -243,23 +313,45 @@ export function drawArtifactCard(ctx, game, width, height) {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffd75e';
   ctx.font = 'bold 15px Verdana, sans-serif';
-  ctx.fillText(`ARTIFACT RECOVERED — ${game.artifactsFound.length} OF 8`, cx, y + 156);
+  ctx.fillText(`ARTIFACT RECOVERED — ${game.artifactsFound.length} OF 8`, cx, y + 150);
   ctx.fillStyle = '#fff7dd';
   ctx.font = 'bold 25px Verdana, sans-serif';
-  ctx.fillText(artifact.name, cx, y + 188);
+  ctx.fillText(artifact.name, cx, y + 182);
   ctx.font = 'italic 15px Verdana, sans-serif';
   ctx.fillStyle = '#e8d9a8';
-  ctx.fillText(artifact.lore, cx, y + 212);
+  ctx.fillText(artifact.lore, cx, y + 206);
+  // The consequence strip: what this recovery changes. Artifacts
+  // fit no upgrade in this survey — their power is the win gate
+  // and the rank ladder — so the strip states the gate, the
+  // rank this recovery holds, and the next move both demand.
+  const consequence = artifactConsequence(game);
+  const rank = surveyRank(game);
+  ctx.fillStyle = 'rgba(6,24,12,0.9)';
+  ctx.strokeStyle = '#7dff9a';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(x + 36, y + 218, cardW - 72, 66, 9);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#a8e6b0';
+  ctx.font = 'bold 13px Verdana, sans-serif';
+  ctx.fillText(consequence.headline, cx, y + 237);
+  ctx.fillStyle = '#ffd75e';
+  ctx.font = 'bold 14px Verdana, sans-serif';
+  ctx.fillText(`${rank.line} (${game.artifactsFound.length}/8 · ${chartedCount(game)}/12)`, cx, y + 258);
+  ctx.font = '12.5px Verdana, sans-serif';
+  ctx.fillStyle = '#eaf7ff';
+  ctx.fillText(consequence.detail, cx, y + 276);
   // Eight progress dots: filled for each artifact already aboard.
   for (let i = 0; i < 8; i++) {
     ctx.fillStyle = i < game.artifactsFound.length ? '#ffd75e' : 'rgba(255,215,94,0.22)';
     ctx.beginPath();
-    ctx.arc(cx - 63 + i * 18, y + 226, 4, 0, Math.PI * 2);
+    ctx.arc(cx - 63 + i * 18, y + 302, 4, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.font = '13px Verdana, sans-serif';
+  ctx.font = '12px Verdana, sans-serif';
   ctx.fillStyle = '#b8a86a';
-  ctx.fillText('Click or press Enter to continue', cx, y + 242);
+  ctx.fillText('Click or press Enter to continue', cx, y + 326);
   ctx.textAlign = 'left';
   game.buttons.push({ x, y, w: cardW, h: cardH, action: 'dismissArtifact', data: null, enabled: true });
 }
@@ -325,15 +417,22 @@ export function drawEndScreen(ctx, game, width, height) {
   ctx.font = '17px Verdana, sans-serif';
   ctx.fillStyle = '#bfefff';
   ctx.fillText(surveySummaryLine(game), width / 2, 296);
+  const finalRank = surveyRank(game);
+  ctx.fillStyle = '#ffd75e';
+  ctx.font = 'bold 22px Verdana, sans-serif';
+  ctx.fillText(end.won
+    ? `SURVEY RANK S — Master Cartographer`
+    : `Final survey rank: ${finalRank.rank} (${finalRank.next})`, width / 2, 330);
   const stats = [
     `Planets scanned: ${game.stats.scans}`,
     `Landings: ${game.stats.landings}`,
     `Discoveries: ${game.stats.discoveries}`,
     `Jumps made: ${game.stats.jumps}`,
     `Credits earned: ${game.stats.creditsEarned}`,
+    `Contracts completed: ${game.contractsDone || 0}`,
     `Hazards survived: ${game.stats.hazards}`,
   ];
-  stats.forEach((line, index) => ctx.fillText(line, width / 2, 344 + index * 28));
+  stats.forEach((line, index) => ctx.fillText(line, width / 2, 364 + index * 26));
 
   const bx = width / 2 - 140;
   ctx.fillStyle = '#14532d';

@@ -4,10 +4,16 @@
 // cells, credits, artifacts, star charts — or a hazard.
 
 import { SITE_TYPE_LABELS, PLANET_TYPE_LABELS, artifactById, findPlanet } from './galaxy.js';
-import { scanRadius, yieldMultiplier, showToast, burstParticles, chartedCount } from './state.js';
+import {
+  scanRadius, yieldMultiplier, showToast, burstParticles, chartedCount,
+  chartConsequence, artifactConsequence, checkRankUp,
+} from './state.js';
 import { addLogEntry } from './log.js';
 import { nearestPlanetInRange, damageHull } from './ship.js';
 import { createRng } from './rng.js';
+import { scannerDurationFactor, shieldMitigation } from './power.js';
+import { crewEvent, crewDockArrival } from './crew.js';
+import { contractEvent } from './contract.js';
 
 // Choices offered at each site type. The first choice is the bold one.
 export const SITE_CHOICES = {
@@ -49,7 +55,9 @@ export function startScan(game, audio) {
     showToast(game, 'NO PLANET IN SCAN RANGE — FLY CLOSER');
     return false;
   }
-  const duration = Math.max(0.6, 1.3 - game.upgrades.scanner * 0.2);
+  // Scanner pips finish the sweep sooner; starved, it crawls.
+  const duration = Math.max(0.5,
+    (1.3 - game.upgrades.scanner * 0.2) * scannerDurationFactor(game));
   game.scan = { planetId: planet.id, t: 0, duration };
   game.selectedPlanetId = planet.id;
   game.sol += 0.1;
@@ -76,6 +84,7 @@ export function updateScan(game, dt, audio) {
   game.selectedPlanetId = planet.id;
   const firstSite = planet.sites.find((s) => !s.explored) || planet.sites[0];
   game.selectedSiteId = firstSite ? firstSite.id : null;
+  crewEvent(game, 'scan');
   game.view = 'survey';
   burstParticles(game, planet.x, planet.y, '#57d7ff', 18);
   if (audio) audio.scanPing();
@@ -99,9 +108,12 @@ export function updateLanding(game, dt, audio) {
   if (game.landing.t >= game.landing.duration) {
     game.landing = null;
     game.siteOutcome = null;
-    game.view = 'site';
+    // Touchdown puts the rover on the surface first: the player
+    // reads the ground, weighs the sites again from the terrain,
+    // and only then commits to a site's choices.
+    game.view = 'surface';
     game.stats.landings += 1;
-    showToast(game, 'TOUCHDOWN');
+    showToast(game, 'TOUCHDOWN — ROVER AWAY');
     if (audio) audio.landThud();
   }
 }
@@ -116,8 +128,14 @@ function unlockNextSystem(game) {
 function grantChart(game, audio) {
   const unlocked = unlockNextSystem(game);
   if (unlocked) {
-    addLogEntry(game, 'chart', `Star chart recovered: ${unlocked.name} is now charted ` +
-      `(${chartedCount(game)} of 12).`);
+    game.latestChartSystemId = unlocked.id;
+    game.chartBanner = { systemId: unlocked.id, t: 9 };
+    const consequence = chartConsequence(game, unlocked.id);
+    addLogEntry(game, 'chart', consequence.saving > 0
+      ? `Star chart recovered: ${unlocked.name} charted — wormhole saves ${consequence.saving} fuel.`
+      : `Star chart recovered: ${unlocked.name} charted — ${consequence.detail}.`);
+    contractEvent(game, 'chart', { systemId: unlocked.id });
+    checkRankUp(game);
     showToast(game, `NEW SYSTEM CHARTED: ${unlocked.name.toUpperCase()}`);
   } else {
     game.credits += 40;
@@ -132,8 +150,13 @@ function grantArtifact(game, site, audio) {
   game.artifactsFound.push(artifact.id);
   game.artifactCard = { artifactId: artifact.id, t: 0 };
   game.stats.discoveries += 1;
+  const consequence = artifactConsequence(game);
   addLogEntry(game, 'artifact',
-    `ARTIFACT RECOVERED: ${artifact.name} (${game.artifactsFound.length} of 8).`);
+    `ARTIFACT RECOVERED: ${artifact.name} (${game.artifactsFound.length} of 8) — ` +
+    `${consequence.detail}.`);
+  contractEvent(game, 'artifact', { planetId: site.planetId });
+  crewEvent(game, 'artifact');
+  checkRankUp(game);
   showToast(game, `ARTIFACT: ${artifact.name.toUpperCase()}`, 4);
   if (audio) audio.artifactFanfare();
 }
@@ -153,6 +176,14 @@ function grantFuel(game, amount, why) {
   return gained;
 }
 
+// The hull a site's seeded hazard would take: the roll minus
+// plating tiers and whatever the Shields pips absorb. One
+// helper, so the preview and the ground truth never disagree.
+function siteHazardDamage(game, rng) {
+  return Math.max(2, Math.round(rng.range(8, 18)
+    - game.upgrades.shields * 3 - shieldMitigation(game)));
+}
+
 // Resolve one site choice. Outcomes are seeded per site, so a given
 // site always holds the same secret; the choice decides the risk.
 export function resolveSiteChoice(game, choiceId, audio) {
@@ -162,20 +193,23 @@ export function resolveSiteChoice(game, choiceId, audio) {
   if (!site || site.explored) return;
   const rng = createRng(site.seed);
   const hazardRoll = rng.next();
-  const hazardDamage = Math.max(3, Math.round(rng.range(8, 18)
-    - game.upgrades.shields * 3));
+  const hazardDamage = siteHazardDamage(game, rng);
   let outcome = '';
 
   if (site.type === 'colony' && choiceId === 'dock') {
     site.explored = true;
     game.view = 'dock';
     addLogEntry(game, 'dock', `Docked at ${site.name}, ${planet.name}.`);
+    // Delivery first, then rest: the commission pays at the dock.
+    contractEvent(game, 'dock', { planetId: planet.id });
+    crewDockArrival(game);
     if (audio) audio.dockClunk();
     return;
   }
 
   site.explored = true;
   game.stats.discoveries += 1;
+  crewEvent(game, 'site');
 
   if (site.artifactId && (choiceId === 'excavate' || choiceId === 'probe')) {
     grantArtifact(game, site, audio);
@@ -263,6 +297,9 @@ export function resolveSiteChoice(game, choiceId, audio) {
   }
 
   game.siteOutcome = outcome;
+  // The commission counts the site once its outcome is known,
+  // so an artifact leg completes on the recovery, not before it.
+  contractEvent(game, 'site', { planetId: planet.id });
   burstParticles(game, planet.x, planet.y, '#ffd75e', 30);
   checkWin(game);
 }
@@ -290,16 +327,28 @@ export function siteHazardHint(game, site) {
 
 // What the survey sensors promise at a site, before you land: the
 // bold move's seeded yield and its seeded hazard, read with the
-// same roll order resolveSiteChoice uses, so the panel previews
+// same roll order resolveSiteChoice uses, so every panel previews
 // the ground truth instead of inventing a number. The drone
 // upgrade gates the hazard half, exactly as the site panel does.
-export function siteYieldPreview(game, site) {
-  if (site.explored) return 'nothing left to take';
-  if (site.type === 'colony') return 'refuel · repair · upgrades';
+// Returned in parts so the survey rows, the surface labels and
+// the landing decision strip can each colour yield and hazard
+// their own way while quoting the same numbers.
+export function siteDecision(game, site) {
+  if (site.explored) {
+    return {
+      yieldText: 'nothing left to take', hazardText: 'explored',
+      hazardLevel: 'none', hazardDamage: 0,
+    };
+  }
+  if (site.type === 'colony') {
+    return {
+      yieldText: 'refuel · repair · upgrades', hazardText: 'hazard: none',
+      hazardLevel: 'none', hazardDamage: 0,
+    };
+  }
   const rng = createRng(site.seed);
   const hazardRoll = rng.next();
-  const hazardDamage = Math.max(3, Math.round(rng.range(8, 18)
-    - game.upgrades.shields * 3));
+  const hazardDamage = siteHazardDamage(game, rng);
   const mult = yieldMultiplier(game);
   let yieldText = '';
   if (site.type === 'ruins') {
@@ -313,12 +362,53 @@ export function siteYieldPreview(game, site) {
     const credits = Math.round(rng.range(20, 40) * mult);
     yieldText = `+${fuel} fuel, +${credits} credits`;
   }
-  if (game.upgrades.drone < 1) return `${yieldText} · hazard unknown`;
+  if (game.upgrades.drone < 1) {
+    return {
+      yieldText, hazardText: 'hazard unknown', hazardLevel: 'unknown', hazardDamage,
+    };
+  }
   const boldCanBite = ['ruins', 'derelict', 'anomaly'].includes(site.type);
-  const hazardText = boldCanBite && hazardRoll < 0.22
-    ? `hazard: hull −${hazardDamage}`
-    : 'hazard: low';
-  return `${yieldText} · ${hazardText}`;
+  const bites = boldCanBite && hazardRoll < 0.22;
+  return {
+    yieldText,
+    hazardText: bites ? `hazard: hull −${hazardDamage}` : 'hazard: low',
+    hazardLevel: bites ? 'high' : 'low',
+    hazardDamage,
+  };
+}
+
+// The one-line form the survey rows have always printed.
+export function siteYieldPreview(game, site) {
+  if (site.explored || site.type === 'colony') return siteDecision(game, site).yieldText;
+  const decision = siteDecision(game, site);
+  return `${decision.yieldText} · ${decision.hazardText}`;
+}
+
+// The ground truth under one site, drone or no drone: does its
+// bold move carry the seeded hazard? The log records what the
+// survey found; the drone only decides whether the player is
+// warned before landing.
+export function siteSeededHazard(site) {
+  if (!['ruins', 'derelict', 'anomaly'].includes(site.type)) return false;
+  const rng = createRng(site.seed);
+  return rng.next() < 0.22;
+}
+
+// A whole planet's hazard in one word: how many of its sites
+// carry a seeded hazard on their bold move. Same roll the site
+// resolution uses, so the scan chip and the NEXT strip never
+// promise what the ground will not do.
+export function planetHazardLevel(planet) {
+  const riskyTypes = ['ruins', 'derelict', 'anomaly'];
+  let risky = 0;
+  planet.sites.forEach((site) => {
+    if (!riskyTypes.includes(site.type)) return;
+    const rng = createRng(site.seed);
+    if (rng.next() < 0.22) risky += 1;
+  });
+  if (risky === 0) return 'LOW';
+  if (risky === 1) return 'MODERATE';
+  return 'HIGH';
 }
 
 // ---- survey + site panels ----
@@ -412,7 +502,7 @@ export function drawSurveyPanel(ctx, game, width, height, drawPlanetFn) {
   if (chosen) {
     ctx.font = '14px Verdana, sans-serif';
     ctx.fillStyle = '#9fc6e8';
-    ctx.fillText(`Landing at ${chosen.name}: ${siteYieldPreview(game, chosen)} · costs 0.2 sol`, rx, py + 498);
+    ctx.fillText(`Landing at ${chosen.name}: ${siteYieldPreview(game, chosen)} · 0.2 sol · rover survey next`, rx, py + 498);
   }
 
   const landY = py + panelH - 64;

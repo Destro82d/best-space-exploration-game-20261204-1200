@@ -4,6 +4,7 @@
 
 import { maxFuel, maxHull, showToast } from './state.js';
 import { addLogEntry } from './log.js';
+import { engineerRepairDiscount, crewEvent } from './crew.js';
 
 export const FUEL_PRICE_PER_UNIT = 0.8;
 export const REPAIR_PRICE_PER_POINT = 1.2;
@@ -52,9 +53,12 @@ export function buyFuel(game, units, audio) {
   return true;
 }
 
+// The engineer earns their berth here: a fresh one talks the
+// dock down on every repair point.
 export function repairCost(game, points) {
   const room = Math.max(0, Math.min(points, maxHull(game) - game.hull));
-  return { points: room, cost: Math.ceil(room * REPAIR_PRICE_PER_POINT) };
+  const price = REPAIR_PRICE_PER_POINT * (1 - engineerRepairDiscount(game));
+  return { points: room, cost: Math.ceil(room * price) };
 }
 
 export function buyRepair(game, points, audio) {
@@ -63,6 +67,7 @@ export function buyRepair(game, points, audio) {
   if (game.credits < cost) { showToast(game, 'NOT ENOUGH CREDITS'); return false; }
   game.credits -= cost;
   game.hull += amount;
+  crewEvent(game, 'repair');
   addLogEntry(game, 'dock', `Repaired ${Math.round(amount)} hull for ${cost} credits.`);
   showToast(game, `+${Math.round(amount)} HULL`);
   if (audio) audio.dockClunk();
@@ -82,6 +87,7 @@ export function buyUpgrade(game, track, audio) {
   if (game.credits < price) { showToast(game, 'NOT ENOUGH CREDITS'); return false; }
   game.credits -= price;
   game.upgrades[track] += 1;
+  crewEvent(game, 'upgrade');
   const tierName = info.tiers[game.upgrades[track] - 1];
   addLogEntry(game, 'dock', `Upgrade fitted: ${info.label} — ${tierName} (${price} credits).`);
   showToast(game, `${info.label.toUpperCase()} TIER ${game.upgrades[track]} FITTED`);
@@ -115,7 +121,9 @@ export function drawDockPanel(ctx, game, width, height) {
   ctx.fillText('COLONY DOCK', px + 28, py + 46);
   ctx.font = '16px Verdana, sans-serif';
   ctx.fillStyle = '#8fb8d8';
-  ctx.fillText(`Credits ${Math.floor(game.credits)} · Fuel ${Math.floor(game.fuel)}/${maxFuel(game)} · Hull ${Math.floor(game.hull)}/${maxHull(game)}`, px + 28, py + 74);
+  const engineerNote = engineerRepairDiscount(game) > 0
+    ? ` · engineer: repairs −${Math.round(engineerRepairDiscount(game) * 100)}%` : '';
+  ctx.fillText(`Credits ${Math.floor(game.credits)} · Fuel ${Math.floor(game.fuel)}/${maxFuel(game)} · Hull ${Math.floor(game.hull)}/${maxHull(game)}${engineerNote} · crew resting`, px + 28, py + 74);
 
   const drawButton = (btn, sub) => {
     ctx.fillStyle = btn.enabled ? '#123a5e' : '#1a2436';
